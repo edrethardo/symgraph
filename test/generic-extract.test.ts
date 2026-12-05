@@ -48,6 +48,7 @@ fn helper() -> String {
 test("genericLangOf routes .rs to the breadth tier (and not depth-tier extensions)", () => {
   assert.equal(genericLangOf("src/main.rs")?.name, "rust");
   assert.equal(genericLangOf("src/init.lua")?.name, "lua");
+  assert.equal(genericLangOf("plc/MAIN.st")?.name, "st");
   assert.equal(genericLangOf("src/app.ts"), null); // depth tier owns .ts
   assert.equal(genericLangOf("README.md"), null);
 });
@@ -132,6 +133,15 @@ const SNIPPETS: Array<{ lang: string; file: string; src: string; defs: string[];
     src: `let\n  helper = x: x + 1;\nin {\n  greet = name: helper 2;\n  version = "1.0";\n}\n`,
     defs: ["function:greet", "function:helper"], call: ["greet", "helper"],
   },
+  {
+    // IEC 61131-3 Structured Text: PROGRAM, FUNCTION, FUNCTION_BLOCK with a METHOD,
+    // and global variables, each its own symbol even when one line declares two or
+    // maps it to an I/O address. Locals (VAR_INPUT, VAR) stay out; a call to a
+    // FUNCTION resolves by name.
+    lang: "st", file: "a.st",
+    src: `VAR_GLOBAL\n  gCount, gMax : INT;\n  gName : STRING;\n  gPump : FB_Pump;\n  bStart AT %IX0.0 : BOOL;\nEND_VAR\n\nFUNCTION_BLOCK FB_Pump\nVAR_INPUT\n  bRun : BOOL;\nEND_VAR\nMETHOD Start : BOOL\nStart := TRUE;\nEND_METHOD\nEND_FUNCTION_BLOCK\n\nFUNCTION F_Add : INT\nVAR_INPUT\n  a, b : INT;\nEND_VAR\nF_Add := a + b;\nEND_FUNCTION\n\nPROGRAM MAIN\nVAR\n  fbPump : FB_Pump;\nEND_VAR\ngCount := F_Add(gCount, 1);\nfbPump.Start();\nEND_PROGRAM\n`,
+    defs: ["class:FB_Pump", "function:F_Add", "method:Start", "module:MAIN", "variable:bStart", "variable:gCount", "variable:gMax", "variable:gName", "variable:gPump"], call: ["MAIN", "F_Add"],
+  },
 ];
 
 for (const s of SNIPPETS) {
@@ -147,6 +157,58 @@ for (const s of SNIPPETS) {
     assert.equal(call?.target, `${s.file}#${s.call[1]}`, `${s.lang}: resolved ${s.call[0]}→${s.call[1]}`);
   });
 }
+
+test("breadth tier: st — a METHOD keeps its own span, so calls resolve to and from it", async () => {
+  await warmGenericGrammars(["st"]);
+  // The interface's MoveTo is a signature, not a second call target: were it one,
+  // the call would be ambiguous and dropped.
+  const src =
+    `INTERFACE I_Axis\nMETHOD MoveTo : BOOL\nVAR_INPUT\n  target : INT;\nEND_VAR\nEND_METHOD\nEND_INTERFACE\n\n` +
+    `FUNCTION F_Clamp : INT\nVAR_INPUT\n  v : INT;\nEND_VAR\nF_Clamp := v;\nEND_FUNCTION\n\n` +
+    `FUNCTION_BLOCK FB_Axis IMPLEMENTS I_Axis\nVAR\n  pos : INT;\nEND_VAR\nMETHOD MoveTo : BOOL\nVAR_INPUT\n  target : INT;\nEND_VAR\n` +
+    `pos := F_Clamp(target);\nMoveTo := TRUE;\nEND_METHOD\nEND_FUNCTION_BLOCK\n\n` +
+    `PROGRAM MAIN\nVAR\n  fbAxis : FB_Axis;\nEND_VAR\nfbAxis.MoveTo(10);\nEND_PROGRAM\n`;
+  const { nodes, rawEdges } = extractGeneric("b.st", src, "st");
+  const calls = resolveEdges(nodes, rawEdges)
+    .filter((e) => e.relation === "calls")
+    .map((e) => `${e.source}->${e.target}`)
+    .sort();
+  assert.deepEqual(calls, ["b.st#MAIN->b.st#MoveTo", "b.st#MoveTo->b.st#F_Clamp"]);
+});
+
+test("breadth tier: st — access modifiers, SUPER^, commented globals and type references", async () => {
+  await warmGenericGrammars(["st"]);
+  // The grammar has no access modifiers: it reads `PUBLIC` as the name and puts
+  // the real one in an ERROR node. SUPER^.Init() must not resolve to the
+  // overriding Init itself. A comment may sit between a global's name and `:`.
+  const src =
+    `VAR_GLOBAL\n  gC (* counter *) : INT;\nEND_VAR\n\n` +
+    `FUNCTION_BLOCK FB_Base\nMETHOD Init : BOOL\nInit := TRUE;\nEND_METHOD\nEND_FUNCTION_BLOCK\n\n` +
+    `FUNCTION PUBLIC F_P : INT\nF_P := 1;\nEND_FUNCTION\n\n` +
+    `FUNCTION_BLOCK public FB_Der EXTENDS FB_Base\nMETHOD PRIVATE ABSTRACT Go : BOOL\nGo := F_P() > 0;\nEND_METHOD\nEND_FUNCTION_BLOCK\n\n` +
+    `PROGRAM MAIN\nVAR\n  fbDer : FB_Der;\nEND_VAR\nfbDer.Go();\nEND_PROGRAM\n`;
+  const { nodes, rawEdges } = extractGeneric("c.st", src, "st");
+  const defs = nodes.filter((n) => n.kind !== "file").map((n) => `${n.kind}:${n.name}`).sort();
+  assert.deepEqual(defs, [
+    "class:FB_Base", "class:FB_Der", "function:F_P", "method:Go", "method:Init", "module:MAIN", "variable:gC",
+  ]);
+  const edges = resolveEdges(nodes, rawEdges).map((e) => `${e.relation}:${e.source}->${e.target}`).sort();
+  assert.deepEqual(edges, [
+    "calls:c.st#Go->c.st#F_P",
+    "calls:c.st#MAIN->c.st#Go",
+    "references:c.st#FB_Der->c.st#FB_Base",
+    "references:c.st#MAIN->c.st#FB_Der",
+  ]);
+});
+
+test("breadth tier: st — SUPER^.Init() in an override is not a call to itself", async () => {
+  await warmGenericGrammars(["st"]);
+  const src =
+    `FUNCTION_BLOCK FB_Der EXTENDS FB_Base\nMETHOD Init : BOOL\nInit := SUPER^.Init();\nEND_METHOD\nEND_FUNCTION_BLOCK\n`;
+  const { nodes, rawEdges } = extractGeneric("d.st", src, "st");
+  const calls = resolveEdges(nodes, rawEdges).filter((e) => e.relation === "calls");
+  assert.deepEqual(calls, []);
+});
 
 // Structural references the grammar already marks — a supertype (extends), an
 // implemented interface, an object creation — become `references` edges the resolver

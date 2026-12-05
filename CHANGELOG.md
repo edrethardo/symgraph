@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Structured Text (IEC 61131-3):** PLC `.st` files join the breadth tier.
+  PROGRAM, FUNCTION, FUNCTION_BLOCK, METHOD, INTERFACE, PROPERTY, TYPE and every
+  VAR_GLOBAL name become symbols, and calls to them resolve by name. EXTENDS,
+  IMPLEMENTS and a variable's declared block or type become `references` edges.
+  The tree-sitter-wasm bundle has no ST grammar, so the `.wasm` of
+  `tree-sitter-iec61131-3-st` 0.1.2 (MIT) is vendored in `src/graph/grammars/`
+  with its licence, and a breadth row may say so (`vendored`); installing
+  symgraph compiles nothing new. Access modifiers, which that grammar does not
+  know, are stepped over. Not resolved: calls spelled in another case than the
+  definition, function-block instance calls (`fbPump(...)` names the instance),
+  and method names several blocks share. UNION and ACTION do not parse;
+  `END_STRUCT` without `;` and enums with a base type parse with errors, but
+  their type names still extract.
+
 ## 0.12.2
 
 ### Fixed

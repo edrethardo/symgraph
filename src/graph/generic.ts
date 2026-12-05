@@ -29,6 +29,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 // queries/ ships beside the compiled JS (copied by the build); fall back to src.
 const QUERY_DIRS = [join(HERE, "queries"), join(HERE, "..", "..", "src", "graph", "queries")];
+// grammars/ holds the .wasm of a grammar the bundle lacks, shipped the same way.
+const GRAMMAR_DIRS = [join(HERE, "grammars"), join(HERE, "..", "..", "src", "graph", "grammars")];
 
 /** A breadth-tier language: symgraph name, file extensions, and the wasm basename
  * in tree-sitter-wasm/<wasm>/tree-sitter-<wasm>.wasm. One row per language. */
@@ -36,6 +38,9 @@ export interface GenericLang {
   name: string;
   exts: string[];
   wasm: string;
+  /** A grammar the tree-sitter-wasm bundle lacks: its tree-sitter-<wasm>.wasm
+   * is vendored in graph/grammars/ instead. */
+  vendored?: boolean;
 }
 
 /** The breadth registry. Add a row + a queries/<name>.scm to support a language.
@@ -59,6 +64,11 @@ export const GENERIC_LANGS: readonly GenericLang[] = [
   { name: "clojure", exts: [".clj", ".cljs", ".cljc", ".bb"], wasm: "clojure" },
   { name: "nix", exts: [".nix"], wasm: "nix" },
   { name: "lua", exts: [".lua"], wasm: "lua" },
+  // IEC 61131-3 Structured Text (PLC). Not in the bundle: the .wasm published in
+  // the npm package tree-sitter-iec61131-3-st@0.1.2 (MIT, licence beside it), sha256
+  // d6afe9da4a82bb411c09…; vendored because that package compiles an unused
+  // native addon on install.
+  { name: "st", exts: [".st"], wasm: "iec61131_3_st", vendored: true },
 ];
 
 const byExt = new Map<string, GenericLang>();
@@ -91,7 +101,17 @@ const loaded = new Map<string, Loaded>();
 let tsMod: typeof import("web-tree-sitter") | null = null;
 let initPromise: Promise<void> | null = null;
 
-function requireWasm(wasm: string): Buffer | null {
+function requireWasm(wasm: string, vendored = false): Buffer | null {
+  if (vendored) {
+    for (const dir of GRAMMAR_DIRS) {
+      try {
+        return readFileSync(join(dir, `tree-sitter-${wasm}.wasm`));
+      } catch {
+        /* try next dir */
+      }
+    }
+    return null;
+  }
   // Resolve the grammar wasm from the tree-sitter-wasm bundle (its package.json
   // `exports` maps the bare "<lang>/…" subpath to the actual "out/<lang>/…" file).
   try {
@@ -133,7 +153,7 @@ export async function warmGenericGrammars(langNames: Iterable<string>): Promise<
   const { Language, Query } = tsMod;
   for (const name of need) {
     const row = GENERIC_LANGS.find((l) => l.name === name)!;
-    const bytes = requireWasm(row.wasm);
+    const bytes = requireWasm(row.wasm, row.vendored);
     if (!bytes) continue;
     try {
       const language = await Language.load(bytes);
@@ -519,6 +539,10 @@ function nextNamedSibling(n: TsNode): TsNode | null {
   return null;
 }
 function defScope(node: TsNode, langName?: string): TsNode {
+  // Structured Text tags the whole POU, body included, and a METHOD sits directly
+  // inside its FUNCTION_BLOCK's `function_block_declaration`: widening would turn
+  // the method into the block and drop it as a duplicate span.
+  if (langName === "st") return node;
   let n = node;
   while (n.parent && DEF_CONTAINER.test(n.parent.type)) n = n.parent;
   // Dart's grammar leaves `function_signature` / `method_signature` as a sibling

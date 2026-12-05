@@ -42,3 +42,11 @@ for (const f of readdirSync(scmSrc)) {
   }
 }
 console.log(`grammar queries → dist/graph/queries/ (${scmCount} .scm)`);
+
+// Grammars the tree-sitter-wasm bundle lacks are vendored as .wasm with their
+// licence; they ship the same way, resolved dist first, then src.
+const wasmSrc = join(root, "src", "graph", "grammars");
+const wasmOut = join(root, "dist", "graph", "grammars");
+mkdirSync(wasmOut, { recursive: true });
+for (const f of readdirSync(wasmSrc)) copyFileSync(join(wasmSrc, f), join(wasmOut, f));
+console.log(`vendored grammars → dist/graph/grammars/ (${readdirSync(wasmSrc).length} files)`);

@@ -215,7 +215,13 @@ compiler-grade layer — all `$0` and deterministic (no model, no key):
 - **Broad** — symbols (functions, classes, methods, types, …) plus name-resolved
   call edges via a generic tree-sitter extractor, one grammar per language:
   **Rust, C, C++, C#, Ruby, Scala, Elixir, Solidity,
-  OCaml, Zig, Dart, Clojure, Nix, Lua**.
+  OCaml, Zig, Dart, Clojure, Nix, Lua, Structured Text** (IEC 61131-3, PLC `.st`
+  files. Calls do not resolve when spelled in another case than the definition,
+  when they go through a function-block instance (the block is still referenced
+  through the instance's declared type), or when several blocks share the method
+  name. The grammar does not parse UNION or ACTION, and flags `END_STRUCT`
+  without `;` and enums with a base type as errors, though their type names still
+  extract. Any `.st` file is read as Structured Text).
 
 - **Compiler-grade edges (opt-in)** — `symgraph build --lsp` adds precise
   `lsp_resolved` call edges (member calls the static pass can't type) when a
@@ -223,7 +229,7 @@ compiler-grade layer — all `$0` and deterministic (no model, no key):
   **gopls** (Go), **pyright** (Python), **typescript-language-server** (TS/JS).
   It's best-effort — with no server installed the graph is unchanged.
 
-Twenty-three languages in total. A file whose language isn't listed is skipped, not
+Twenty-four languages in total. A file whose language isn't listed is skipped, not
 indexed. Adding a broad-tier language is a small contribution — see
 [CREDITS.md](CREDITS.md) for the folks who added the current set.
 
